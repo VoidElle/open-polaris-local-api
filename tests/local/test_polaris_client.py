@@ -184,6 +184,41 @@ class TestGetStatus(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(PolarisApiError):
                 await client.get_status()
 
+    async def test_error_res_is_not_retried(self):
+        """Like the app, a res != 1 reply is final: no extra connection to a busy CU (issue #27)."""
+        client = PolarisLocalClient("192.168.1.1", "1234", retry_attempts=3, retry_delay=0)
+        opener = AsyncMock(side_effect=lambda *_a, **_kw: _make_tcp_mock({"res": 3}))
+        with patch("asyncio.open_connection", new=opener):
+            with self.assertRaisesRegex(PolarisApiError, "res=3"):
+                await client.get_status()
+        self.assertEqual(opener.await_count, 1)
+
+    async def test_stato_fallback_is_remembered(self):
+        """After res=4 on stato_r, later polls send stato directly."""
+        replies = iter([{"res": 4}, _STATUS_RIDOTTO, _STATUS_RIDOTTO])
+        sent = []
+
+        async def fake_open_connection(_host, _port, **_kw):
+            reader, writer = _make_tcp_mock(next(replies))
+            writer.write.side_effect = lambda b: sent.append(json.loads(b)["c"])
+            return reader, writer
+
+        client = PolarisLocalClient("192.168.1.1", "1234", retry_attempts=1)
+        with patch("asyncio.open_connection", side_effect=fake_open_connection):
+            await client.get_status()
+            await client.get_status()
+        self.assertEqual(sent, ["stato_r", "stato", "stato"])
+
+    async def test_reply_split_across_short_reads(self):
+        """A reply in two short TCP segments is reassembled, not parsed half-way."""
+        encoded = json.dumps(_STATUS_RIDOTTO).encode("utf-8")
+        reader, writer = _make_tcp_mock(_STATUS_RIDOTTO)
+        reader.read.side_effect = [encoded[:20], encoded[20:]]
+        client = PolarisLocalClient("192.168.1.1", "1234", retry_attempts=1)
+        with patch("asyncio.open_connection", new=AsyncMock(return_value=(reader, writer))):
+            result = await client.get_status()
+        self.assertEqual(result["serial"], "SN001")
+
     async def test_no_response_raises_timeout(self):
         client = PolarisLocalClient("192.168.1.1", "1234", retry_attempts=1)
         reader = AsyncMock()

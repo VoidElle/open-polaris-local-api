@@ -61,6 +61,8 @@ class PolarisLocalClient:
         self.device_id = device_id or f"polaris_{ip}:{port}"
 
         self._connected = False
+        # "stato" once the CU answered res=4 to "stato_r" (old firmware): skips a wasted connection per poll.
+        self._stato_cmd = "stato_r"
 
         # Cached state
         self._device: Optional[PolarisDevice] = None
@@ -123,13 +125,14 @@ class PolarisLocalClient:
 
         "stato_sync" is a cloud/HTTP command and must NOT be sent over TCP.
         """
-        cmd = {"c": "stato_r", "pin": self.pin}
+        cmd = {"c": self._stato_cmd, "pin": self.pin}
         response = await self._send_command_with_retry(cmd)
 
-        # res=4 → CMD_NOT_FOUND: device doesn't support stato_r, try full stato
-        if response is not None and response.get("res") == 4:
+        # res=4 → CMD_NOT_FOUND: device doesn't support stato_r, use full stato from now on
+        if response is not None and response.get("res") == 4 and self._stato_cmd == "stato_r":
             if self.verbose:
                 _LOGGER.debug("[%s] stato_r not supported (res=4), falling back to stato", self.device_id)
+            self._stato_cmd = "stato"
             cmd = {"c": "stato", "pin": self.pin}
             response = await self._send_command_with_retry(cmd)
 
@@ -139,7 +142,7 @@ class PolarisLocalClient:
         # Without this check an error reply parses as a device with zero zones.
         res = response.get("res")
         if res != 1:
-            raise PolarisApiError(f"stato error: res={res} (wrong PIN?)")
+            raise PolarisApiError(f"stato error: res={res} (wrong PIN, or CU busy or rebooting)")
         return response
 
     async def async_update(self) -> tuple[PolarisDevice, list[PolarisZone]]:
@@ -421,24 +424,27 @@ class PolarisLocalClient:
             writer.write(payload)
             await writer.drain()
 
+            # No framing on the wire: the reply is complete once it parses as JSON.
+            # A short read is not the end (a multi-zone stato can span TCP segments);
+            # the caller's timeout bounds a reply that never completes.
             data = b""
             while True:
                 chunk = await reader.read(_BUFFER_SIZE)
                 if not chunk:
                     break
                 data += chunk
-                if len(chunk) < _BUFFER_SIZE:
-                    # Partial read = end of response (mirrors Java's i < 1000 check)
-                    break
+                try:
+                    response = json.loads(data)
+                except ValueError:
+                    continue
+                if self.verbose:
+                    _LOGGER.debug("<- [%s] RECV: %s", self.device_id, data.decode("utf-8", "replace"))
+                return response
 
             if not data:
                 return None
-
-            raw_str = data.decode("utf-8")
-            if self.verbose:
-                _LOGGER.debug("<- [%s] RECV: %s", self.device_id, raw_str)
-
-            return json.loads(raw_str)
+            # Connection closed on an incomplete reply: raises JSONDecodeError (retried).
+            return json.loads(data)
 
         finally:
             writer.close()

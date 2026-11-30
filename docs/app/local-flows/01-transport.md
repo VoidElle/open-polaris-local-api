@@ -51,6 +51,7 @@ Response: JSON object, `res` int (`Constants.JSON_RES="res"`, `Utils/Constants.j
 | 4 | command not found (old firmware has no `stato_r`) -> app falls back to `stato` | `Activity/BaseActivity.java:1404-1417` |
 | other | error; toast `"Errore Risposta:<n>"` when caller asked for toasts | `Commands/MySocket.java:349-358` |
 | no `res` key | treated as failed command (returns `null`) | `MySocket.java:359-372` |
+| 3 | not in the app; observed on `stato`/`stato_r` over LAN from a busy CU, clears on the next poll | field report, hass-open-tecnosystemi#27 |
 
 Other codes are not enumerated in the app.
 

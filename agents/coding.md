@@ -50,7 +50,7 @@ Reverse-engineered from the official app; spec in `docs/app/http-flows/` (read i
 ## Coding Conventions
 - All I/O methods are `async`
 - Raise `TimeoutError` (stdlib) when device is unreachable after all retries
-- `res` handling: `get_zone_detail` mirrors the app (only `res == 1` is valid, missing `res` included, otherwise `PolarisApiError`). `get_status` only checks `res == 4` on `stato_r` to fall back to `stato`; it does not reject other codes
+- `res` handling: `get_zone_detail` mirrors the app (only `res == 1` is valid, missing `res` included, otherwise `PolarisApiError`). `get_status` falls back from `stato_r` to `stato` on `res == 4` (remembered in `_stato_cmd`) and rejects any other code but `1` without retrying (like the app: a busy CU answering `res=3` must not get more connections)
 - Write commands log a warning on no reply; they do not raise
 - Raise `ValueError` for invalid arguments (e.g., `update_zone` with no known `set_temp`)
 - `verbose` flag gates the transport and detail debug logs; `async_update` (debug) and `update_zone`/`update_cu` (info) always log a summary line
