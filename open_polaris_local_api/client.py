@@ -121,9 +121,9 @@ class PolarisLocalClient:
         """Send every command issued inside this block over one TCP connection.
 
         The connection opens lazily on the first command and closes when the
-        block exits. If it fails (timeout, reset, CU closing it), it is dropped
-        and the remaining commands fall back to one connection each, so a
-        session never makes things worse than the default behaviour.
+        block exits. If it fails (timeout, reset, CU closing it), it is dropped;
+        the retry, after retry_delay, opens a new one that the remaining
+        commands share.
         Sessions do not nest, and callers must not issue commands concurrently.
         """
         if self._session_active:
@@ -485,9 +485,14 @@ class PolarisLocalClient:
             if self.verbose:
                 _LOGGER.debug("[%s] Session connection opened", self.device_id)
         reader, writer = self._session
-        writer.write(payload)
-        await writer.drain()
-        response = await self._read_reply(reader)
+        try:
+            writer.write(payload)
+            await writer.drain()
+            response = await self._read_reply(reader)
+        except BaseException:
+            # Timeout, cancel or bad reply: a late reply would answer the next command.
+            await self._close_session()
+            raise
         if response is None:
             # The CU closed the connection: later commands open a new one.
             await self._close_session()

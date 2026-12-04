@@ -587,10 +587,6 @@ class TestPolarisApiError(unittest.TestCase):
         self.assertIn("something went wrong", str(err))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 # ─── session(): several commands on one connection (hass-open-tecnosystemi #27) ──
 
 def _make_session_mock(responses: list):
@@ -667,6 +663,23 @@ class TestPolarisSession(unittest.IsolatedAsyncioTestCase):
         stuck_writer.close.assert_called_once()
         self.assertEqual(opener.await_count, 2)
 
+    async def test_session_cancel_drops_connection(self):
+        """A caller's own timeout (cancel) must not leave a half-read stream either."""
+        reader, writer = _make_session_mock([])
+
+        async def never(_n):
+            await asyncio.sleep(10)
+
+        reader.read.side_effect = never
+        client = PolarisLocalClient("192.168.1.1", "1234", timeout=5)
+        with patch("asyncio.open_connection", new=AsyncMock(return_value=(reader, writer))):
+            async with client.session():
+                with self.assertRaises(TimeoutError):
+                    async with asyncio.timeout(0.05):
+                        await client.get_status()
+                self.assertIsNone(client._session)
+        writer.close.assert_called_once()
+
     async def test_nested_session_rejected(self):
         client = PolarisLocalClient("192.168.1.1", "1234")
         async with client.session():
@@ -681,3 +694,7 @@ class TestPolarisSession(unittest.IsolatedAsyncioTestCase):
             async with client.session():
                 pass
         opener.assert_not_awaited()
+
+
+if __name__ == "__main__":
+    unittest.main()
