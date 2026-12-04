@@ -13,7 +13,7 @@
 > **Disclaimer:** this is an unofficial, community-developed project. It is not affiliated with, endorsed by, or supported by Tecnosystemi S.p.A. All product names and trademarks are the property of their respective owners.
 
 > [!WARNING]
-> **The local connection is unstable on some units.** Regular polling over the LAN can make the CU reboot or stop answering for several minutes ([hass-open-tecnosystemi#27](https://github.com/VoidElle/hass-open-tecnosystemi/issues/27)). The official app polls the CU over the LAN only when the phone is connected to the CU's own access point, so the firmware may not be built for this. `PolarisCloudClient` is stable. Poll locally no more often than you need, and space out `stato_zona` requests. The maintainer owns only Pico devices: tests, logs and pull requests from Polaris 5X owners are very welcome.
+> **The local connection is unstable on some units.** Regular polling over the LAN can make the CU reboot or stop answering for several minutes ([hass-open-tecnosystemi#27](https://github.com/VoidElle/hass-open-tecnosystemi/issues/27)). The official app polls the CU over the LAN only when the phone is connected to the CU's own access point, so the firmware may not be built for this. `PolarisCloudClient` is stable. Poll locally no more often than you need, and send each poll's requests inside one [`session()`](#session-one-connection-for-several-commands). The maintainer owns only Pico devices: tests, logs and pull requests from Polaris 5X owners are very welcome.
 
 ---
 
@@ -21,7 +21,7 @@
 
 ### 🚀 **Performance**
 - Built with **asyncio** for non-blocking operations
-- Efficient TCP communication — short-lived connections per command (mirrors official app)
+- Efficient TCP communication — short-lived connections per command (mirrors official app), or one shared connection with `session()`
 - **Automatic retry** on timeout or transient failure
 - Compact `stato_r` polling with transparent fallback to full `stato`
 
@@ -249,6 +249,21 @@ await client.disconnect()
 # or
 await client.close()
 ```
+
+### Session: one connection for several commands
+
+The CU frees its TCP slot slowly: a new connection opened right after the previous one closed times out, and a burst of connections can lock the CU out for 30–40 s. Commands sent on the same connection are answered even back-to-back ([hass-open-tecnosystemi#27](https://github.com/VoidElle/hass-open-tecnosystemi/issues/27)). Group the commands of one poll with `session()`:
+
+```python
+async with client.session():
+    device, zones = await client.async_update()
+    detail = await client.get_zone_detail(zones[0].zone_id)
+```
+
+- The connection opens at the first command inside the block and closes when the block ends. A block with no commands opens nothing.
+- If the connection fails (timeout, cancellation, bad reply, or the CU closing it), it is dropped. The retry opens a new one after `retry_delay`, and the remaining commands of the block share it.
+- Sessions do not nest (`RuntimeError`). Do not send commands concurrently inside a session.
+- Outside a session, each command opens and closes its own connection. `close()` also closes an open session connection.
 
 ### Context Manager (recommended)
 
