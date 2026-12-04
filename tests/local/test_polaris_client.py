@@ -589,3 +589,95 @@ class TestPolarisApiError(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ─── session(): several commands on one connection (hass-open-tecnosystemi #27) ──
+
+def _make_session_mock(responses: list):
+    """(reader, writer) for one connection that answers several commands in turn."""
+    reader = AsyncMock()
+    reader.read.side_effect = [json.dumps(r).encode("utf-8") for r in responses]
+    writer = MagicMock()
+    writer.drain = AsyncMock()
+    writer.wait_closed = AsyncMock()
+    return reader, writer
+
+
+class TestPolarisSession(unittest.IsolatedAsyncioTestCase):
+
+    async def test_session_reuses_one_connection(self):
+        zone = {"res": 1, "shu": 1, "shu_set": 0, "fan": -1, "fan_set": -1}
+        reader, writer = _make_session_mock([_STATUS_RIDOTTO, zone])
+        opener = AsyncMock(return_value=(reader, writer))
+        client = PolarisLocalClient("192.168.1.1", "1234", retry_attempts=1)
+        with patch("asyncio.open_connection", new=opener):
+            async with client.session():
+                await client.get_status()
+                detail = await client.get_zone_detail(1)
+                writer.close.assert_not_called()
+        self.assertEqual(opener.await_count, 1)
+        self.assertEqual(detail["shu"], 1)
+        self.assertEqual(writer.write.call_count, 2)
+        writer.close.assert_called_once()
+
+    async def test_without_session_each_command_opens_a_connection(self):
+        replies = iter([_STATUS_RIDOTTO, {"res": 1, "shu": 1}])
+
+        async def fake_open_connection(_host, _port, **_kw):
+            return _make_tcp_mock(next(replies))
+
+        opener = AsyncMock(side_effect=fake_open_connection)
+        client = PolarisLocalClient("192.168.1.1", "1234", retry_attempts=1)
+        with patch("asyncio.open_connection", new=opener):
+            await client.get_status()
+            await client.get_zone_detail(1)
+        self.assertEqual(opener.await_count, 2)
+
+    async def test_session_closed_by_cu_falls_back_to_new_connection(self):
+        """The CU closing the shared connection only costs a retry on a new one."""
+        first_reader, first_writer = _make_session_mock([_STATUS_RIDOTTO])
+        first_reader.read.side_effect = [json.dumps(_STATUS_RIDOTTO).encode(), b""]
+        second_reader, second_writer = _make_session_mock([{"res": 1, "shu": 2}])
+        opener = AsyncMock(side_effect=[(first_reader, first_writer), (second_reader, second_writer)])
+        client = PolarisLocalClient("192.168.1.1", "1234", retry_attempts=2, retry_delay=0)
+        with patch("asyncio.open_connection", new=opener):
+            async with client.session():
+                await client.get_status()
+                detail = await client.get_zone_detail(1)
+        self.assertEqual(detail["shu"], 2)
+        self.assertEqual(opener.await_count, 2)
+        first_writer.close.assert_called_once()
+        second_writer.close.assert_called_once()
+
+    async def test_session_timeout_drops_connection(self):
+        """A timed-out reply must not leave a half-read stream for the next command."""
+        stuck_reader, stuck_writer = _make_session_mock([])
+
+        async def never(_n):
+            await asyncio.sleep(10)
+
+        stuck_reader.read.side_effect = never
+        good_reader, good_writer = _make_session_mock([_STATUS_RIDOTTO])
+        opener = AsyncMock(side_effect=[(stuck_reader, stuck_writer), (good_reader, good_writer)])
+        client = PolarisLocalClient("192.168.1.1", "1234", timeout=0.05, retry_attempts=2, retry_delay=0)
+        with patch("asyncio.open_connection", new=opener):
+            async with client.session():
+                result = await client.get_status()
+        self.assertEqual(result["serial"], "SN001")
+        stuck_writer.close.assert_called_once()
+        self.assertEqual(opener.await_count, 2)
+
+    async def test_nested_session_rejected(self):
+        client = PolarisLocalClient("192.168.1.1", "1234")
+        async with client.session():
+            with self.assertRaises(RuntimeError):
+                async with client.session():
+                    pass
+
+    async def test_session_without_commands_opens_nothing(self):
+        opener = AsyncMock()
+        client = PolarisLocalClient("192.168.1.1", "1234")
+        with patch("asyncio.open_connection", new=opener):
+            async with client.session():
+                pass
+        opener.assert_not_awaited()

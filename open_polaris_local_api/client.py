@@ -7,12 +7,18 @@ Protocol:
 - Commands are sent as a UTF-8 JSON string over a raw TCP socket.
 - The device replies with a JSON string.
 - Each command/response pair uses its own short-lived connection
-  (matches the MySocket.sendAndReceive pattern in the APK).
+  (matches the MySocket.sendAndReceive pattern in the APK), unless the
+  caller groups commands with ``session()``: then they share one
+  connection. The CU frees its TCP slot slowly after a connection closes,
+  so back-to-back connections time out, while several commands on one
+  connection are answered reliably (issue #27 in hass-open-tecnosystemi).
 - Command key is "c" (not "cmd"). No IDP or frm envelope needed.
 """
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 import json
 import logging
 from typing import Any, Optional
@@ -61,6 +67,9 @@ class PolarisLocalClient:
         self.device_id = device_id or f"polaris_{ip}:{port}"
 
         self._connected = False
+        # Open connection shared by the commands of a session(), else None.
+        self._session: Optional[tuple[asyncio.StreamReader, asyncio.StreamWriter]] = None
+        self._session_active = False
         # "stato" once the CU answered res=4 to "stato_r" (old firmware): skips a wasted connection per poll.
         self._stato_cmd = "stato_r"
 
@@ -104,7 +113,38 @@ class PolarisLocalClient:
             _LOGGER.debug("[%s] Disconnected", self.device_id)
 
     async def close(self) -> None:
+        await self._close_session()
         await self.disconnect()
+
+    @asynccontextmanager
+    async def session(self) -> AsyncIterator[None]:
+        """Send every command issued inside this block over one TCP connection.
+
+        The connection opens lazily on the first command and closes when the
+        block exits. If it fails (timeout, reset, CU closing it), it is dropped
+        and the remaining commands fall back to one connection each, so a
+        session never makes things worse than the default behaviour.
+        Sessions do not nest, and callers must not issue commands concurrently.
+        """
+        if self._session_active:
+            raise RuntimeError("PolarisLocalClient session already active")
+        self._session_active = True
+        try:
+            yield
+        finally:
+            self._session_active = False
+            await self._close_session()
+
+    async def _close_session(self) -> None:
+        if self._session is None:
+            return
+        _reader, writer = self._session
+        self._session = None
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except OSError:
+            pass
 
     async def __aenter__(self):
         await self.connect()
@@ -398,60 +438,86 @@ class PolarisLocalClient:
                 if result is not None:
                     return result
             except asyncio.TimeoutError:
+                # A reply cut short leaves the shared stream out of sync: drop it.
+                await self._close_session()
                 if self.verbose:
                     _LOGGER.debug(
                         "[%s] Timeout on attempt %d for '%s'",
                         self.device_id, attempt, cmd.get("c"),
                     )
             except (OSError, json.JSONDecodeError) as err:
+                await self._close_session()
                 if self.verbose:
                     _LOGGER.debug("[%s] Error on attempt %d: %s", self.device_id, attempt, err)
 
         return None
 
     async def _send_and_receive(self, cmd: dict[str, Any]) -> Optional[dict[str, Any]]:
-        """Open a TCP connection, send the command JSON, read and return the response.
+        """Send the command JSON and return the parsed response.
 
-        Mirrors MySocket.sendAndReceive: each call opens and closes its own socket.
+        Outside a session it mirrors MySocket.sendAndReceive: each call opens
+        and closes its own socket. Inside a session it reuses one connection.
         """
         payload = json.dumps(cmd).encode("utf-8")
 
         if self.verbose:
             _LOGGER.debug("-> [%s] SEND '%s': %s", self.device_id, cmd.get("c"), payload.decode())
 
+        if self._session_active:
+            return await self._send_in_session(payload)
+
         reader, writer = await asyncio.open_connection(self.ip, self.port)
         try:
             writer.write(payload)
             await writer.drain()
-
-            # No framing on the wire: the reply is complete once it parses as JSON.
-            # A short read is not the end (a multi-zone stato can span TCP segments);
-            # the caller's timeout bounds a reply that never completes.
-            data = b""
-            while True:
-                chunk = await reader.read(_BUFFER_SIZE)
-                if not chunk:
-                    break
-                data += chunk
-                try:
-                    response = json.loads(data)
-                except ValueError:
-                    continue
-                if self.verbose:
-                    _LOGGER.debug("<- [%s] RECV: %s", self.device_id, data.decode("utf-8", "replace"))
-                return response
-
-            if not data:
-                return None
-            # Connection closed on an incomplete reply: raises JSONDecodeError (retried).
-            return json.loads(data)
-
+            return await self._read_reply(reader)
         finally:
             writer.close()
             try:
                 await writer.wait_closed()
             except OSError:
                 pass
+
+    async def _send_in_session(self, payload: bytes) -> Optional[dict[str, Any]]:
+        """Send on the session's connection, opening it on first use."""
+        if self._session is None:
+            self._session = await asyncio.open_connection(self.ip, self.port)
+            if self.verbose:
+                _LOGGER.debug("[%s] Session connection opened", self.device_id)
+        reader, writer = self._session
+        writer.write(payload)
+        await writer.drain()
+        response = await self._read_reply(reader)
+        if response is None:
+            # The CU closed the connection: later commands open a new one.
+            await self._close_session()
+        return response
+
+    async def _read_reply(self, reader: asyncio.StreamReader) -> Optional[dict[str, Any]]:
+        """Read until the reply parses as JSON. None if closed before any data.
+
+        No framing on the wire: the reply is complete once it parses as JSON.
+        A short read is not the end (a multi-zone stato can span TCP segments);
+        the caller's timeout bounds a reply that never completes.
+        """
+        data = b""
+        while True:
+            chunk = await reader.read(_BUFFER_SIZE)
+            if not chunk:
+                break
+            data += chunk
+            try:
+                response = json.loads(data)
+            except ValueError:
+                continue
+            if self.verbose:
+                _LOGGER.debug("<- [%s] RECV: %s", self.device_id, data.decode("utf-8", "replace"))
+            return response
+
+        if not data:
+            return None
+        # Connection closed on an incomplete reply: raises JSONDecodeError (retried).
+        return json.loads(data)
 
 
 class PolarisApiError(Exception):
