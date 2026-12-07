@@ -389,6 +389,48 @@ class TestUpdateCu(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent_cmd["is_off"], 0)
         self.assertEqual(sent_cmd["t_can"], 0)
 
+    async def test_target_temperature_uses_integer_tenths_and_preserves_settings(self):
+        for target, expected in ((23.0, 230), (21.5, 215), (22.26, 223), (0.0, 0)):
+            with self.subTest(target=target):
+                client = await self._setup_with_device()
+                original_target = client.device.t_can
+                reader, writer = _make_tcp_mock({"res": 1})
+                with patch("asyncio.open_connection", new=AsyncMock(return_value=(reader, writer))):
+                    await client.update_cu(t_can=target)
+                command = json.loads(writer.write.call_args.args[0])
+                self.assertEqual(command, {
+                    "c": "upd_cu", "pin": "1234", "is_off": 0, "is_cool": 1,
+                    "cool_mod": 1, "t_can": expected, "f_inv": 2, "f_est": 1,
+                })
+                self.assertIs(type(command["t_can"]), int)
+                self.assertEqual(client.device.t_can, original_target)
+
+    async def test_target_temperature_combines_with_mode_change(self):
+        client = await self._setup_with_device()
+        client._send_command_with_retry = AsyncMock(return_value={"res": 1})
+        await client.update_cu(t_can=24, is_off=True, is_cooling=False, operating_mode=0)
+        client._send_command_with_retry.assert_awaited_once_with({
+            "c": "upd_cu", "pin": "1234", "is_off": 1, "is_cool": 0,
+            "cool_mod": 0, "t_can": 240, "f_inv": 2, "f_est": 1,
+        })
+
+    async def test_omitted_and_none_target_keep_cached_value(self):
+        client = await self._setup_with_device()
+        client._send_command_with_retry = AsyncMock(return_value={"res": 1})
+        await client.update_cu()
+        await client.update_cu(t_can=None)
+        self.assertEqual(client._send_command_with_retry.await_count, 2)
+        for call in client._send_command_with_retry.await_args_list:
+            self.assertEqual(call.args[0]["t_can"], 220)
+
+    async def test_non_finite_target_does_not_send(self):
+        client = await self._setup_with_device()
+        client._send_command_with_retry = AsyncMock()
+        for target in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                await client.update_cu(t_can=target)
+        client._send_command_with_retry.assert_not_called()
+
 
 # ─── Convenience methods ──────────────────────────────────────────────────────
 
