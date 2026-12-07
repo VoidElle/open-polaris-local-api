@@ -21,6 +21,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import json
 import logging
+from math import isfinite
 from typing import Any, Optional
 
 from .models import PolarisDevice, PolarisZone
@@ -293,13 +294,21 @@ class PolarisLocalClient:
         is_off: Optional[bool] = None,
         is_cooling: Optional[bool] = None,
         operating_mode: Optional[int] = None,
+        t_can: Optional[float] = None,
     ) -> None:
         """Update CU (device-level) settings.
 
         Command format from APK DEX (ControlUnit.update_CU_command):
         {"c":"upd_cu","pin":...,"is_off":...,"is_cool":...,"cool_mod":...,
          "t_can":<°C*10>,"f_inv":...,"f_est":...}
+
+        t_can is the ducted unit target in degrees Celsius. Omit it (or pass
+        None) to retain the cached target, as with the other optional settings.
+        Explicit targets are rounded to integer tenths on the wire. This does
+        not change the cached device: a later poll supplies the reported target.
         """
+        if t_can is not None and not isfinite(t_can):
+            raise ValueError("t_can must be a finite temperature in degrees Celsius")
         dev = self._device
         eff_is_off = is_off if is_off is not None else (dev.is_off if dev is not None else False)
         eff_is_cooling = is_cooling if is_cooling is not None else (dev.is_cooling if dev is not None else False)
@@ -311,7 +320,7 @@ class PolarisLocalClient:
             "is_off": 1 if eff_is_off else 0,
             "is_cool": 1 if eff_is_cooling else 0,
             "cool_mod": eff_op_mode,
-            "t_can": (dev.t_can * 10) if dev else 0,
+            "t_can": round(t_can * 10) if t_can is not None else ((dev.t_can * 10) if dev else 0),
             "f_inv": dev.f_inv if dev else 0,
             "f_est": dev.f_est if dev else 0,
         }

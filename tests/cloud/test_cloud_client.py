@@ -109,6 +109,18 @@ class CloudClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((inner["c"], inner["id_zona"], inner["t_set"], inner["shu_set"], inner["fan_set"]),
                          ("upd_zona", 1, "200", 2, 2))
 
+    async def test_master_target_temperature_uses_cloud_envelope(self):
+        async with self.client() as c:
+            await c.update_cu(t_can=23.5)
+            self.assertEqual(c.device.t_can, 18)
+        path, envelope = self.sent[0]
+        self.assertEqual(path, "/api/v1/UpdateCUData")
+        self.assertEqual(envelope["Serial"], "CU1")
+        self.assertEqual(json.loads(envelope["Cmd"]), {
+            "c": "upd_cu", "pin": "1234", "is_off": 0, "is_cool": 1,
+            "cool_mod": 2, "t_can": 235, "f_inv": 1, "f_est": 0,
+        })
+
     async def test_relogin_on_401(self):
         async with self.client() as c:
             self.state["expire"] = True

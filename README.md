@@ -316,8 +316,16 @@ await client.update_cu(
     is_off=False,
     is_cooling=True,
     operating_mode=1,   # 0=heating, 1=cooling, 2=dehum, 3=vent
+    t_can=23.0,         # ducted unit target in °C (sent as integer tenths)
 )
 ```
+
+All arguments are optional. Omit `t_can` (or pass `None`) to keep the cached
+target. For a temperature-only change, use `await client.update_cu(t_can=23.0)`;
+the other settings come from the last device state. Read the device state first
+to preserve its settings. The target cache updates on the next poll, not when
+the command is sent. Non-finite targets raise `ValueError` before sending.
+The same argument is available on `PolarisCloudClient`.
 
 ---
 
