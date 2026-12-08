@@ -324,7 +324,7 @@ class TestPolarisDevice(unittest.TestCase):
         self.assertFalse(d.is_off)
         self.assertTrue(d.is_cooling)
         self.assertEqual(d.operating_mode, 1)
-        self.assertEqual(d.t_can, 22)  # 220 // 10
+        self.assertEqual(d.t_can, 22.0)
         self.assertEqual(d.f_inv, 3)
         self.assertEqual(d.f_est, 2)
         self.assertEqual(d.ir_present, 1)
@@ -396,6 +396,19 @@ class TestPolarisDevice(unittest.TestCase):
         d2 = PolarisDevice.from_get_home(_DEVICE_RIDOTTO)
         self.assertEqual(d1.serial, d2.serial)
         self.assertEqual(d1.name, d2.name)
+
+    def test_canal_temperature_preserves_reported_tenths(self):
+        for key in ("tc", "t_can", "TempCan"):
+            for value in (235, 231, 95, 0):
+                for raw in (value, str(value)):
+                    with self.subTest(key=key, raw=raw):
+                        device = PolarisDevice.from_local({key: raw})
+                        self.assertEqual(device.t_can, value / 10)
+                        self.assertIs(type(device.t_can), float)
+
+    def test_default_canal_temperature_is_float(self):
+        self.assertIs(type(PolarisDevice().t_can), float)
+        self.assertIs(type(PolarisDevice.from_local({}).t_can), float)
 
     def test_defaults_empty_dict(self):
         d = PolarisDevice.from_local({})

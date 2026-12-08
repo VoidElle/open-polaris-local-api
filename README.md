@@ -327,6 +327,12 @@ to preserve its settings. The target cache updates on the next poll, not when
 the command is sent. Non-finite targets raise `ValueError` before sending.
 The same argument is available on `PolarisCloudClient`.
 
+`PolarisDevice.t_can` is a float in °C that preserves the tenths reported by
+the device. Later writes without an explicit target reuse that reported value,
+including any device-side truncation or changes made by another controller
+that the latest poll has observed. Both explicit and cached targets are sent
+as integer tenths.
+
 ---
 
 ## 🌡️ Zone Control

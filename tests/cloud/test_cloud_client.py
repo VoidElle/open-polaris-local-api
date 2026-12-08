@@ -1,6 +1,7 @@
 """Offline tests: fake backend that enforces the rolling-token counter."""
 import json
 import unittest
+from unittest.mock import patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -120,6 +121,30 @@ class CloudClientTest(unittest.IsolatedAsyncioTestCase):
             "c": "upd_cu", "pin": "1234", "is_off": 0, "is_cool": 1,
             "cool_mod": 2, "t_can": 235, "f_inv": 1, "f_est": 0,
         })
+
+    async def test_later_writes_preserve_polled_target(self):
+        for reported in (235, 231, 245, 230):
+            with self.subTest(reported=reported):
+                async with self.client() as c:
+                    await c.update_cu(t_can=23.5)
+                    command = json.loads(self.sent[-1][1]["Cmd"])
+                    self.assertEqual(command["t_can"], 235)
+                    self.assertEqual(c.device.t_can, 18.0)
+
+                    with patch.dict(STATE, {"TempCan": reported}):
+                        await c.async_update()
+                    self.assertEqual(c.device.t_can, reported / 10)
+
+                    for method, kwargs in (("turn_on", {}), ("set_cooling_mode", {"mode": 2}),
+                                           ("update_cu", {"t_can": None})):
+                        with self.subTest(method=method):
+                            await getattr(c, method)(**kwargs)
+                            path, envelope = self.sent[-1]
+                            self.assertEqual(path, "/api/v1/UpdateCUData")
+                            command = json.loads(envelope["Cmd"])
+                            self.assertEqual(command["t_can"], reported)
+                            self.assertIs(type(command["t_can"]), int)
+                            self.assertEqual((command["f_inv"], command["f_est"]), (1, 0))
 
     async def test_relogin_on_401(self):
         async with self.client() as c:

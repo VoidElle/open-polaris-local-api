@@ -431,6 +431,34 @@ class TestUpdateCu(unittest.IsolatedAsyncioTestCase):
                 await client.update_cu(t_can=target)
         client._send_command_with_retry.assert_not_called()
 
+    async def test_later_writes_preserve_polled_target(self):
+        # Fractional reports, external changes, and device truncation all
+        # supersede the requested target once a fresh state is polled.
+        for reported in (235, 231, 245, 230):
+            with self.subTest(reported=reported):
+                client = await self._setup_with_device()
+                reader, writer = _make_tcp_mock({"res": 1})
+                with patch("asyncio.open_connection", new=AsyncMock(return_value=(reader, writer))):
+                    await client.update_cu(t_can=23.5)
+                command = json.loads(writer.write.call_args.args[0])
+                self.assertEqual(command["t_can"], 235)
+                self.assertEqual(client.device.t_can, 22.0)
+
+                with _patch_tcp({**_STATUS_RIDOTTO, "tc": reported}):
+                    await client.async_update()
+                self.assertEqual(client.device.t_can, reported / 10)
+
+                for method, kwargs in (("turn_on", {}), ("set_cooling_mode", {"mode": 2}),
+                                       ("update_cu", {"t_can": None})):
+                    with self.subTest(method=method):
+                        reader, writer = _make_tcp_mock({"res": 1})
+                        with patch("asyncio.open_connection", new=AsyncMock(return_value=(reader, writer))):
+                            await getattr(client, method)(**kwargs)
+                        command = json.loads(writer.write.call_args.args[0])
+                        self.assertEqual(command["t_can"], reported)
+                        self.assertIs(type(command["t_can"]), int)
+                        self.assertEqual((command["f_inv"], command["f_est"]), (2, 1))
+
 
 # ─── Convenience methods ──────────────────────────────────────────────────────
 
