@@ -69,7 +69,7 @@ Add to your integration's `manifest.json`:
 
 ```json
 "requirements": [
-  "open-polaris-local-api==2.0.2"
+  "open-polaris-local-api==2.2.0"
 ]
 ```
 
@@ -159,6 +159,9 @@ async def control_cu():
 
         # Back to heating
         await client.set_heating_mode()
+
+        # Set the ducted unit target temperature (°C)
+        await client.update_cu(t_can=23.5)
 
         # Full power off
         await client.turn_off()
@@ -329,9 +332,9 @@ The same argument is available on `PolarisCloudClient`.
 
 `PolarisDevice.t_can` is a float in °C that preserves the tenths reported by
 the device. Later writes without an explicit target reuse that reported value,
-including any device-side truncation or changes made by another controller
-that the latest poll has observed. Both explicit and cached targets are sent
-as integer tenths.
+including changes made from the official app or the wall controller that the
+latest poll has observed (the official app only sets whole degrees). Both
+explicit and cached targets are sent as integer tenths.
 
 ---
 
@@ -405,7 +408,7 @@ Represents the Polaris Control Unit (CU).
 | `is_cooling` | `bool` | Cooling active |
 | `operating_mode` | `int` | 0=heating, 1=cooling, 2=dehum, 3=vent |
 | `cooling_mode_name` | `str` (property) | Human-readable mode name |
-| `t_can` | `int` | Canal temperature setpoint (°C) |
+| `t_can` | `float` | Ducted unit (canal) target temperature (°C, tenths preserved) |
 | `f_inv` | `int` | Winter function value (`f_inv`/`fi`); the app uses `-1` for absent, the library defaults to `0` |
 | `f_est` | `int` | Summer function value (`f_est`/`fe`); same defaults as `f_inv` |
 | `ir_present` | `int` | IR module present flag |
