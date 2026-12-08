@@ -304,7 +304,7 @@ class PolarisLocalClient:
 
         t_can is the ducted unit target in degrees Celsius. Omit it (or pass
         None) to retain the cached target, as with the other optional settings.
-        Explicit targets are rounded to integer tenths on the wire. This does
+        Targets are rounded to integer tenths on the wire. This does
         not change the cached device: a later poll supplies the reported target.
         """
         if t_can is not None and not isfinite(t_can):
@@ -320,7 +320,7 @@ class PolarisLocalClient:
             "is_off": 1 if eff_is_off else 0,
             "is_cool": 1 if eff_is_cooling else 0,
             "cool_mod": eff_op_mode,
-            "t_can": round(t_can * 10) if t_can is not None else ((dev.t_can * 10) if dev else 0),
+            "t_can": round(t_can * 10) if t_can is not None else (round(dev.t_can * 10) if dev else 0),
             "f_inv": dev.f_inv if dev else 0,
             "f_est": dev.f_est if dev else 0,
         }

@@ -186,7 +186,7 @@ class PolarisDevice:
     is_off: bool = False
     is_cooling: bool = False
     operating_mode: int = 0  # 0=heating, 1=raffrescamento, 2=deumidificazione, 3=ventilazione
-    t_can: int = 0           # canal temperature setpoint (stored in °C; sent as t_can*10)
+    t_can: float = 0.0       # canal temperature setpoint (°C; sent as integer tenths)
     f_inv: int = 0
     f_est: int = 0
     ir_present: int = 0
@@ -248,7 +248,7 @@ class PolarisDevice:
             # ridotto: "tc", full: "t_can", cloud: "TempCan"
             t_can=_parse_int(
                 data.get("t_can", data.get("tc", data.get("TempCan", 0)))
-            ) // 10,
+            ) / 10,
             # ridotto: "fi", full: "f_inv"
             f_inv=_parse_int(data.get("f_inv", data.get("fi", data.get("FInv", 0)))),
             # ridotto: "fe", full: "f_est"
