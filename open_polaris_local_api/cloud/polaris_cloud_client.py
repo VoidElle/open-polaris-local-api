@@ -140,6 +140,10 @@ class PolarisCloudClient(PolarisLocalClient):
                     pass
         return res
 
+    async def get_diagnostics(self) -> dict[str, Any]:
+        """The cloud API has no known equivalent of read_stato_r."""
+        raise PolarisApiError("read_stato_r is local-only; diagnostics are unavailable in cloud mode")
+
     async def get_zone_detail(self, zone_id: int) -> dict[str, Any]:
         raise PolarisApiError("stato_zona is local-only; cloud zones already carry Fancoil/Serranda")
 
