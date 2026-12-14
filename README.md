@@ -296,6 +296,45 @@ raw: dict = await client.get_status()
 
 Tries `stato_r` first (compact), falls back to `stato` if unsupported (`res=4`).
 
+### CU Diagnostics (local only)
+
+`read_stato_r` is a separate, read-only diagnostic command confirmed on
+firmware 5.0.17. Use it occasionally, preferably within an existing serialized
+polling session to avoid opening extra TCP connections:
+
+```python
+async with client.session():
+    device, zones = await client.async_update()
+    diagnostics = await client.get_diagnostics()
+
+print(diagnostics.get("reset"))
+print(diagnostics.get("w_rssi"))
+```
+
+The method returns the raw JSON dictionary without modifying cached device or
+zone state. It does not replace `get_status()`: the diagnostic response
+contains `zp` (zone numbers), not the full zone list.
+
+Observed fields (not guaranteed on all firmware):
+
+| Field | Meaning |
+| --- | --- |
+| `reset` | Last recorded MCU reset cause (e.g. `INDEPENDENT WATCHDOG RESET`) |
+| `vfw` | Firmware version |
+| `w_rssi` | Wi-Fi RSSI in dBm |
+| `ONLINE` | Whole minutes since the last Wi-Fi connected event (not MCU uptime), observed as a numeric string |
+| `MQTTtx`, `MQTTrx` | MQTT counters, observed as numeric strings; delivery/reset semantics not fully established |
+| `maxcom`, `time` | Raw diagnostic values; exact meaning not established |
+| `zp` | Zone numbers |
+
+Other CU fields and any unknown fields are preserved as returned. A repeated
+reset reason alone does not establish whether another reboot occurred.
+
+Raises `TimeoutError` on no response after retries, and `PolarisApiError`
+on non-success/missing `res`, an unexpected reply or cloud mode. No fallback
+to other commands is attempted (including on `res=4`). Firmware support
+beyond 5.0.17 has not been verified on hardware.
+
 ### Power
 
 ```python
@@ -456,8 +495,8 @@ Both models accept both **local TCP** (snake_case, ridotto, full) and **cloud AP
 
 | Exception | Raised by | When |
 |---|---|---|
-| `TimeoutError` | `connect`, `async_update`, `get_status`, `get_zone_detail` | No reply after all retries |
-| `PolarisApiError` | `connect`, `async_update`, `get_status`, `get_zone_detail` | `stato_r`/`stato`/`stato_zona` reply with `res` other than `1` (a missing `res` included); on `connect` this usually means a wrong PIN |
+| `TimeoutError` | `connect`, `async_update`, `get_status`, `get_zone_detail`, `get_diagnostics` | No reply after all retries |
+| `PolarisApiError` | `connect`, `async_update`, `get_status`, `get_zone_detail`, `get_diagnostics` | `stato_r`/`stato`/`stato_zona`/`read_stato_r` reply with `res` other than `1` (a missing `res` included); unexpected diagnostic reply or diagnostics in cloud mode; on `connect` this usually means a wrong PIN |
 | `PolarisAuthError` | `PolarisCloudClient` (any call) | Cloud only: login rejected or token refused. Subclass of `PolarisApiError`, import from `open_polaris_local_api.cloud` |
 | `ValueError` | `update_zone`, `PolarisAutoDiscovery.discover` | `set_temp` unknown; invalid or non-IPv4 subnet |
 

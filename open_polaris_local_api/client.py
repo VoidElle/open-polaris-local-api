@@ -186,6 +186,35 @@ class PolarisLocalClient:
             raise PolarisApiError(f"stato error: res={res} (wrong PIN, or CU busy or rebooting)")
         return response
 
+    async def get_diagnostics(self) -> dict[str, Any]:
+        """Read CU diagnostics via the local-only read_stato_r command.
+
+        Returns the raw reply, including reset cause, Wi-Fi RSSI, firmware
+        version, MQTT counters and ONLINE (minutes since Wi-Fi connected).
+        Field availability and types may vary by firmware. Does not update
+        the cached device or zones and is not a substitute for get_status().
+        """
+        response = await self._send_command_with_retry(
+            {"c": "read_stato_r", "pin": self.pin}
+        )
+        if response is None:
+            raise TimeoutError(f"No response for read_stato_r at {self.ip}:{self.port}")
+        if not isinstance(response, dict):
+            raise PolarisApiError("read_stato_r error: expected a JSON object")
+        res = response.get("res")
+        if res != 1:
+            raise PolarisApiError(f"read_stato_r error: res={res}")
+
+        # Reject a stale status/zone reply instead of reporting it as diagnostics.
+        # Older firmware may omit the command echo; accept diagnostic fields
+        # as evidence of the response type in that case.
+        if ("c" in response and response["c"] != "read_stato_r") or not any(
+            key in response
+            for key in ("reset", "vfw", "w_rssi", "maxcom", "MQTTtx", "MQTTrx", "ONLINE")
+        ):
+            raise PolarisApiError("read_stato_r error: unexpected response")
+        return response
+
     async def async_update(self) -> tuple[PolarisDevice, list[PolarisZone]]:
         """Full refresh: fetch status and parse device + zones."""
         raw = await self.get_status()
