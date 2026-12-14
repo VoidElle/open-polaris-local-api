@@ -12,8 +12,8 @@
 
 > **Disclaimer:** this is an unofficial, community-developed project. It is not affiliated with, endorsed by, or supported by Tecnosystemi S.p.A. All product names and trademarks are the property of their respective owners.
 
-> [!WARNING]
-> **The local connection is unstable on some units.** Regular polling over the LAN can make the CU reboot or stop answering for several minutes ([hass-open-tecnosystemi#27](https://github.com/VoidElle/hass-open-tecnosystemi/issues/27)). The official app polls the CU over the LAN only when the phone is connected to the CU's own access point, so the firmware may not be built for this. `PolarisCloudClient` is stable. Poll locally no more often than you need, and send each poll's requests inside one [`session()`](#session-one-connection-for-several-commands). The maintainer owns only Pico devices: tests, logs and pull requests from Polaris 5X owners are very welcome.
+> [!NOTE]
+> **Polaris 5X:** the local connection works well for most users, but with frequent polling some units can still restart from time to time. The cause is under investigation in [#27](https://github.com/VoidElle/hass-open-tecnosystemi/issues/27). If you see this, use a longer scan interval or the cloud connection.
 
 ---
 
