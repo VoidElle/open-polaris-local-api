@@ -32,6 +32,24 @@ class TestBuildProbe(unittest.TestCase):
         self.assertEqual(parsed["c"], "stato_r")
 
 
+# Representative compact stato_r response without serial or fw_ver metadata.
+_COMPACT_RESPONSE = {
+    "c": "stato_r",
+    "res": 1,
+    "off": 0,
+    "cl": 0,
+    "cl_m": 0,
+    "m_nr": 1,
+    "ir": 1,
+    "tc": 230,
+    "us": 50,
+    "fi": 1,
+    "fe": 1,
+    "err_cu": 0,
+    "zone": [{"nr": 1, "n": "Zone A", "t": 210, "ts": 220, "off": 0, "err": 0}],
+}
+
+
 # ─── _is_valid_polaris_response ───────────────────────────────────────────────
 
 class TestIsValidPolarisResponse(unittest.TestCase):
@@ -47,6 +65,41 @@ class TestIsValidPolarisResponse(unittest.TestCase):
         r = self._valid()
         r["res"] = 4  # old firmware: stato_r not found, still a Polaris device
         self.assertTrue(_is_valid_polaris_response(r))
+
+    def test_compact_response_accepted(self):
+        self.assertTrue(_is_valid_polaris_response(_COMPACT_RESPONSE))
+
+    def test_compact_response_without_command_echo_accepted(self):
+        r = dict(_COMPACT_RESPONSE)
+        del r["c"]
+        self.assertTrue(_is_valid_polaris_response(r))
+
+    def test_compact_response_without_zones_accepted(self):
+        self.assertTrue(_is_valid_polaris_response({**_COMPACT_RESPONSE, "zone": []}))
+
+    def test_compact_response_missing_status_fields_rejected(self):
+        for key in ("off", "cl", "cl_m", "err_cu", "zone", "res"):
+            with self.subTest(key=key):
+                r = dict(_COMPACT_RESPONSE)
+                del r[key]
+                self.assertFalse(_is_valid_polaris_response(r))
+
+    def test_compact_response_invalid_zone_list_rejected(self):
+        for zones in (None, {}, "zone"):
+            with self.subTest(zones=zones):
+                self.assertFalse(_is_valid_polaris_response({**_COMPACT_RESPONSE, "zone": zones}))
+
+    def test_compact_response_wrong_command_rejected(self):
+        self.assertFalse(_is_valid_polaris_response({**_COMPACT_RESPONSE, "c": "stato_zona"}))
+
+    def test_compact_error_responses_rejected(self):
+        for res in (0, 2, 3, 4):
+            with self.subTest(res=res):
+                self.assertFalse(_is_valid_polaris_response({**_COMPACT_RESPONSE, "res": res}))
+
+    def test_generic_reply_rejected(self):
+        for r in ({"res": 1}, {"c": "stato_r", "res": 1}, {"res": 4}):
+            self.assertFalse(_is_valid_polaris_response(r))
 
     def test_non_dict_rejected(self):
         for inp in ["not a dict", None, [], 42]:
@@ -125,6 +178,16 @@ class TestProbeHost(unittest.IsolatedAsyncioTestCase):
             result = await PolarisAutoDiscovery._probe_host("192.168.1.1", 1235, b"probe", 1.5, False)
         self.assertEqual(result, "192.168.1.1")
 
+    async def test_compact_response_returns_ip(self):
+        reader, writer = _make_tcp_mock(_COMPACT_RESPONSE)
+        probe = _build_probe("1234")
+        with patch("asyncio.open_connection", return_value=(reader, writer)):
+            result = await PolarisAutoDiscovery._probe_host("192.168.1.33", 1235, probe, 1.5, False)
+        self.assertEqual(result, "192.168.1.33")
+        writer.write.assert_called_once_with(probe)
+        writer.close.assert_called_once()
+        writer.wait_closed.assert_awaited_once()
+
     async def test_valid_response_res4_returns_ip(self):
         reader, writer = _make_tcp_mock({**_VALID_RESPONSE, "res": 4})
         with patch("asyncio.open_connection", return_value=(reader, writer)):
@@ -174,15 +237,18 @@ class TestDiscover(unittest.IsolatedAsyncioTestCase):
 
     async def test_returns_sorted_discovered_ips(self):
         """Only hosts with valid Polaris responses appear in the result."""
-        valid = json.dumps(_VALID_RESPONSE).encode()
+        responses = {
+            "192.168.1.10": json.dumps(_VALID_RESPONSE).encode(),
+            "192.168.1.20": json.dumps(_COMPACT_RESPONSE).encode(),
+        }
 
         async def fake_open_connection(ip, port):
             reader = AsyncMock()
             writer = MagicMock()  # StreamWriter.write/close are sync; only drain/wait_closed are async
             writer.drain = AsyncMock()
             writer.wait_closed = AsyncMock(return_value=None)
-            if ip in ("192.168.1.10", "192.168.1.20"):
-                reader.read.side_effect = [valid, b""]
+            if ip in responses:
+                reader.read.side_effect = [responses[ip], b""]
             else:
                 raise OSError("no device")
             return reader, writer
@@ -194,9 +260,7 @@ class TestDiscover(unittest.IsolatedAsyncioTestCase):
                 probe_timeout=0.1,
             )
 
-        self.assertIn("192.168.1.10", result)
-        self.assertIn("192.168.1.20", result)
-        self.assertEqual(result, sorted(result))
+        self.assertEqual(result, ["192.168.1.10", "192.168.1.20"])
 
     async def test_no_devices_returns_empty_list(self):
         with patch("asyncio.open_connection", side_effect=OSError("no device")):
