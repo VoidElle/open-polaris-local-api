@@ -12,9 +12,6 @@
 
 > **Disclaimer:** this is an unofficial, community-developed project. It is not affiliated with, endorsed by, or supported by Tecnosystemi S.p.A. All product names and trademarks are the property of their respective owners.
 
-> [!NOTE]
-> The local connection works well for most users, but with frequent polling some units can still restart from time to time. The cause is under investigation in [#27](https://github.com/VoidElle/hass-open-tecnosystemi/issues/27). If you see this, use a longer scan interval or the cloud connection.
-
 ---
 
 ## ✨ Features
