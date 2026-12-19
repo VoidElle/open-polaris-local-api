@@ -24,13 +24,21 @@ def _build_probe(pin: str) -> bytes:
 
 def _is_valid_polaris_response(response: Any) -> bool:
     """Check if a TCP response looks like a Polaris CU status reply."""
+    if not isinstance(response, dict):
+        return False
+
+    # Preserve the legacy identification, including CMD_NOT_FOUND (res=4).
+    if "fw_ver" in response and "serial" in response:
+        return response.get("res") in (1, 4)
+
+    # Compact stato_r replies on newer firmware may omit both metadata
+    # fields. Identify a successful status by its CU fields and zone list
+    # instead. The command echo is optional, but must match when present.
     return (
-        isinstance(response, dict)
-        and "fw_ver" in response
-        and "serial" in response
-        # res=1 → success, res=4 → CMD_NOT_FOUND (old firmware, no stato_r)
-        # both confirm the host is a Polaris device
-        and response.get("res") in (1, 4)
+        response.get("res") == 1
+        and response.get("c", _PROBE_CMD) == _PROBE_CMD
+        and {"off", "cl", "cl_m", "err_cu"}.issubset(response)
+        and isinstance(response.get("zone"), list)
     )
 
 
